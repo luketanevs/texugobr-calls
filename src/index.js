@@ -1,4 +1,3 @@
-
 const DISCORD_PUBLIC_KEY = "8d94e372ac3e80ab90817a3cb6223405bdfa70cb3594b129d8d29ffbe24410b8";
 
 const APPLICATION_ID = "1586920493578068072";
@@ -152,6 +151,26 @@ async function createVoiceChannel(env, interaction, nome, limite) {
   }
 
   return result;
+}
+
+async function moveMemberToChannel(env, userId, channelId) {
+  const response = await discordRequest(
+    env,
+    `/guilds/${GUILD_ID}/members/${userId}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({
+        channel_id: channelId
+      })
+    }
+  );
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(
+      error.message || "Não foi possível transferir você para a sala."
+    );
+  }
 }
 
 async function sendFollowup(env, interaction, content) {
@@ -309,6 +328,10 @@ export default {
 
       const backgroundTask = (async () => {
         try {
+          const userId =
+            interaction.member?.user?.id ||
+            interaction.user?.id;
+
           const channel = await createVoiceChannel(
             env,
             interaction,
@@ -316,11 +339,25 @@ export default {
             limite
           );
 
-          await sendFollowup(
-            env,
-            interaction,
-            `Sala criada com sucesso: <#${channel.id}>`
-          );
+          try {
+            await moveMemberToChannel(
+              env,
+              userId,
+              channel.id
+            );
+
+            await sendFollowup(
+              env,
+              interaction,
+              `Sala criada! Você foi transferido para <#${channel.id}>.`
+            );
+          } catch (error) {
+            await sendFollowup(
+              env,
+              interaction,
+              `Sala criada: <#${channel.id}>. Porém, não consegui transferir você automaticamente. Verifique se você está conectado a um canal de voz e se o bot tem permissão para mover membros.`
+            );
+          }
         } catch (error) {
           await sendFollowup(
             env,
