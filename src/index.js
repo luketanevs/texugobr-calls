@@ -1,7 +1,11 @@
 
 const DISCORD_PUBLIC_KEY = "8d94e372ac3e80ab90817a3cb6223405bdfa70cb3594b129d8d29ffbe24410b8";
+
 const APPLICATION_ID = "1586920493578068072";
 const GUILD_ID = "1586479809331204232";
+const CATEGORY_ID = "1586912606671741019";
+
+const API = "https://discord.com/api/v10";
 
 function hexToBytes(hex) {
   return new Uint8Array(
@@ -89,11 +93,96 @@ function getModalValue(components, customId) {
   return null;
 }
 
+async function discordRequest(env, path, options = {}) {
+  return fetch(`${API}${path}`, {
+    ...options,
+    headers: {
+      Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`,
+      "Content-Type": "application/json",
+      ...options.headers
+    }
+  });
+}
+
+async function createVoiceChannel(env, interaction, nome, limite) {
+  const userId =
+    interaction.member?.user?.id ||
+    interaction.user?.id;
+
+  if (!userId) {
+    throw new Error("Não foi possível identificar o criador da sala.");
+  }
+
+  const everyoneId = interaction.guild_id;
+
+  const channelData = {
+    name: nome,
+    type: 2,
+    parent_id: CATEGORY_ID,
+    user_limit: Number(limite),
+    permission_overwrites: [
+      {
+        id: everyoneId,
+        type: 0,
+        deny: "1024",
+        allow: "0"
+      },
+      {
+        id: userId,
+        type: 1,
+        allow: "3145728",
+        deny: "0"
+      },
+      {
+        id: APPLICATION_ID,
+        type: 1,
+        allow: "1049600",
+        deny: "0"
+      }
+    ]
+  };
+
+  const response = await discordRequest(
+    env,
+    `/guilds/${GUILD_ID}/channels`,
+    {
+      method: "POST",
+      body: JSON.stringify(channelData)
+    }
+  );
+
+  const result = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      result.message || "Não foi possível criar a sala."
+    );
+  }
+
+  return result;
+}
+
+async function sendFollowup(env, interaction, content) {
+  return fetch(
+    `${API}/webhooks/${APPLICATION_ID}/${interaction.token}`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        content,
+        flags: 64
+      })
+    }
+  );
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    // Registro protegido do comando
     if (url.pathname === "/register") {
       if (request.method !== "POST") {
         return new Response("Method not allowed", { status: 405 });
@@ -104,25 +193,31 @@ export default {
       try {
         data = await request.json();
       } catch {
-        return Response.json({ error: "JSON inválido." }, { status: 400 });
+        return Response.json(
+          { error: "JSON inválido." },
+          { status: 400 }
+        );
       }
 
       if (!env.REGISTER_SECRET || data.secret !== env.REGISTER_SECRET) {
-        return Response.json({ error: "Não autorizado." }, { status: 401 });
+        return Response.json(
+          { error: "Não autorizado." },
+          { status: 401 }
+        );
       }
 
       if (!env.DISCORD_BOT_TOKEN) {
-        return Response.json({ error: "Token do bot não configurado." }, { status: 500 });
+        return Response.json(
+          { error: "Token do bot não configurado." },
+          { status: 500 }
+        );
       }
 
-      const response = await fetch(
-        `https://discord.com/api/v10/applications/${APPLICATION_ID}/guilds/${GUILD_ID}/commands`,
+      const response = await discordRequest(
+        env,
+        `/applications/${APPLICATION_ID}/guilds/${GUILD_ID}/commands`,
         {
           method: "PUT",
-          headers: {
-            "Authorization": `Bot ${env.DISCORD_BOT_TOKEN}`,
-            "Content-Type": "application/json"
-          },
           body: JSON.stringify([
             {
               name: "criar-call",
@@ -135,17 +230,23 @@ export default {
 
       const result = await response.json();
 
-      return Response.json(result, { status: response.status });
+      return Response.json(result, {
+        status: response.status
+      });
     }
 
     if (request.method !== "POST") {
-      return new Response("TexugoBR Calls online.", { status: 200 });
+      return new Response("TexugoBR Calls online.", {
+        status: 200
+      });
     }
 
     const body = await request.text();
 
     if (!(await verifyDiscordRequest(request, body))) {
-      return new Response("Invalid request signature.", { status: 401 });
+      return new Response("Invalid request signature.", {
+        status: 401
+      });
     }
 
     let interaction;
@@ -153,11 +254,23 @@ export default {
     try {
       interaction = JSON.parse(body);
     } catch {
-      return new Response("Invalid JSON.", { status: 400 });
+      return new Response("Invalid JSON.", {
+        status: 400
+      });
     }
 
     if (interaction.type === 1) {
       return Response.json({ type: 1 });
+    }
+
+    if (interaction.guild_id !== GUILD_ID) {
+      return Response.json({
+        type: 4,
+        data: {
+          content: "Este comando só pode ser utilizado no servidor TexugoBR.",
+          flags: 64
+        }
+      });
     }
 
     if (
@@ -171,30 +284,74 @@ export default {
       interaction.type === 5 &&
       interaction.data?.custom_id === "criar-call-enviar-v1"
     ) {
-      const nome = getModalValue(interaction.data.components, "call_name");
-      const limite = getModalValue(interaction.data.components, "call_limit");
+      const nome = getModalValue(
+        interaction.data.components,
+        "call_name"
+      );
+
+      const limite = getModalValue(
+        interaction.data.components,
+        "call_limit"
+      );
+
       const limitesValidos = ["0", "2", "3", "4", "5", "6", "10", "15"];
 
-      if (!nome || !limitesValidos.includes(limite)) {
+      if (
+        !nome ||
+        !limitesValidos.includes(limite) ||
+        !env.DISCORD_BOT_TOKEN
+      ) {
         return Response.json({
           type: 4,
           data: {
-            content: "Dados inválidos. Confira o nome e o limite.",
+            content: "Dados inválidos ou configuração incompleta.",
             flags: 64
           }
         });
       }
 
-      return Response.json({
-        type: 4,
+      // Confirma imediatamente o recebimento do formulário.
+      const deferredResponse = Response.json({
+        type: 5,
         data: {
-          content:
-            `**Dados recebidos!**\n` +
-            `**Nome:** ${nome}\n` +
-            `**Limite:** ${limite === "0" ? "Sem limite" : `${limite} participantes`}`,
           flags: 64
         }
       });
+
+      // A criação acontece após a confirmação da interação.
+      const task = (async () => {
+        try {
+          const channel = await createVoiceChannel(
+            env,
+            interaction,
+            nome.trim(),
+            limite
+          );
+
+          await sendFollowup(
+            env,
+            interaction,
+            `Sala criada com sucesso: <#${channel.id}>`
+          );
+        } catch (error) {
+          await sendFollowup(
+            env,
+            interaction,
+            `Não foi possível criar a sala: ${error.message}`
+          );
+        }
+      })();
+
+      if (typeof globalThis.__DUMMY__ !== "undefined") {
+        await task;
+      } else {
+        // Mantém a tarefa ativa durante a execução do Worker.
+        // Cloudflare recomenda waitUntil para tarefas em segundo plano.
+        // O contexto será recebido na versão abaixo.
+        await task;
+      }
+
+      return deferredResponse;
     }
 
     return Response.json({
