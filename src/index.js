@@ -1,3 +1,4 @@
+
 const DISCORD_PUBLIC_KEY = "8d94e372ac3e80ab90817a3cb6223405bdfa70cb3594b129d8d29ffbe24410b8";
 
 function hexToBytes(hex) {
@@ -32,6 +33,60 @@ async function verifyDiscordRequest(request, body) {
   }
 }
 
+function createModal() {
+  return {
+    type: 9,
+    data: {
+      custom_id: "criar-call-enviar-v1",
+      title: "Criar Call Privada",
+      components: [
+        {
+          type: 1,
+          components: [
+            {
+              type: 4,
+              custom_id: "call_name",
+              label: "Nome da sala",
+              style: 1,
+              min_length: 1,
+              max_length: 32,
+              required: true,
+              placeholder: "Ex.: Grupo de Farm"
+            }
+          ]
+        },
+        {
+          type: 1,
+          components: [
+            {
+              type: 4,
+              custom_id: "call_limit",
+              label: "Limite de participantes",
+              style: 1,
+              min_length: 1,
+              max_length: 2,
+              required: true,
+              placeholder: "2, 3, 4, 5, 6, 10, 15 ou 0 (sem limite)"
+            }
+          ]
+        }
+      ]
+    }
+  };
+}
+
+function getModalValue(components, customId) {
+  for (const row of components || []) {
+    for (const component of row.components || []) {
+      if (component.custom_id === customId) {
+        return component.value;
+      }
+    }
+  }
+
+  return null;
+}
+
 export default {
   async fetch(request) {
     if (request.method !== "POST") {
@@ -58,14 +113,62 @@ export default {
       });
     }
 
+    // Verificação inicial do Discord
     if (interaction.type === 1) {
       return Response.json({ type: 1 });
+    }
+
+    // Comando /criar-call
+    if (
+      interaction.type === 2 &&
+      interaction.data?.name === "criar-call"
+    ) {
+      return Response.json(createModal());
+    }
+
+    // Envio do formulário
+    if (
+      interaction.type === 5 &&
+      interaction.data?.custom_id === "criar-call-enviar-v1"
+    ) {
+      const nome = getModalValue(
+        interaction.data.components,
+        "call_name"
+      );
+
+      const limite = getModalValue(
+        interaction.data.components,
+        "call_limit"
+      );
+
+      const limitesValidos = ["0", "2", "3", "4", "5", "6", "10", "15"];
+
+      if (!nome || !limitesValidos.includes(limite)) {
+        return Response.json({
+          type: 4,
+          data: {
+            content: "Dados inválidos. Confira o nome e o limite de participantes.",
+            flags: 64
+          }
+        });
+      }
+
+      return Response.json({
+        type: 4,
+        data: {
+          content:
+            `**Dados recebidos!**\n` +
+            `**Nome:** ${nome}\n` +
+            `**Limite:** ${limite === "0" ? "Sem limite" : `${limite} participantes`}`,
+          flags: 64
+        }
+      });
     }
 
     return Response.json({
       type: 4,
       data: {
-        content: "TexugoBR Calls está conectado.",
+        content: "Interação não reconhecida.",
         flags: 64
       }
     });
