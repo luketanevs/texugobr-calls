@@ -1,4 +1,3 @@
-
 const DISCORD_PUBLIC_KEY = "8d94e372ac3e80ab90817a3cb6223405bdfa70cb3594b129d8d29ffbe24410b8";
 
 const APPLICATION_ID = "1586920493578068072";
@@ -275,13 +274,20 @@ async function moveMemberToChannel(env, userId, channelId) {
     }
   );
 
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({}));
-
-    throw new Error(
-      error.message || "Não foi possível transferir você para a sala."
-    );
+  if (response.ok) {
+    return true;
   }
+
+  const error = await response.json().catch(() => ({}));
+
+  // O Discord retorna este código quando o membro não está conectado em uma call.
+  if (Number(error.code) === 40032) {
+    return false;
+  }
+
+  throw new Error(
+    error.message || "Não foi possível transferir o membro para a sala."
+  );
 }
 
 async function sendInviteDM(env, guestId, creatorId, channel) {
@@ -432,28 +438,55 @@ async function handleCreateCall(env, interaction, ctx) {
       let transferMessage = "";
 
       try {
-        await moveMemberToChannel(env, userId, channel.id);
-        transferMessage = " Você foi transferido para a sala.";
+        const moved = await moveMemberToChannel(
+          env,
+          userId,
+          channel.id
+        );
+
+        transferMessage = moved
+          ? " Você foi transferido para a sala."
+          : " Não consegui transferir você automaticamente.";
       } catch {
         transferMessage = " Não consegui transferir você automaticamente.";
       }
 
+      let movidos = 0;
       let enviados = 0;
       let falhas = 0;
 
       for (const guestId of convidados) {
         if (guestId === userId) continue;
 
-        const sent = await sendInviteDM(
-          env,
-          guestId,
-          userId,
-          channel
-        );
+        try {
+          const moved = await moveMemberToChannel(
+            env,
+            guestId,
+            channel.id
+          );
 
-        if (sent) {
-          enviados++;
-        } else {
+          if (moved) {
+            movidos++;
+            continue;
+          }
+
+          const sent = await sendInviteDM(
+            env,
+            guestId,
+            userId,
+            channel
+          );
+
+          if (sent) {
+            enviados++;
+          } else {
+            falhas++;
+          }
+        } catch (error) {
+          console.error(
+            `Falha ao encaminhar o convidado ${guestId}:`,
+            error.message
+          );
           falhas++;
         }
       }
@@ -462,8 +495,9 @@ async function handleCreateCall(env, interaction, ctx) {
 
       if (convidados.length > 0) {
         inviteMessage =
-          ` Convites enviados: ${enviados}.` +
-          (falhas > 0 ? ` Não foi possível enviar ${falhas} convite(s).` : "");
+          ` Convidados movidos automaticamente: ${movidos}.` +
+          ` Convites enviados por mensagem: ${enviados}.` +
+          (falhas > 0 ? ` Falhas: ${falhas}.` : "");
       }
 
       await sendFollowup(
@@ -581,6 +615,21 @@ async function handleInviteCall(env, interaction, ctx) {
         }
       }
 
+      const moved = await moveMemberToChannel(
+        env,
+        guestId,
+        channelId
+      );
+
+      if (moved) {
+        await sendFollowup(
+          env,
+          interaction,
+          `<@${guestId}> já estava em uma call e foi transferido automaticamente para **${channel.name}**.`
+        );
+        return;
+      }
+
       const sent = await sendInviteDM(
         env,
         guestId,
@@ -590,14 +639,14 @@ async function handleInviteCall(env, interaction, ctx) {
 
       if (!sent) {
         throw new Error(
-          "A pessoa não recebeu a mensagem. Ela pode estar com DMs bloqueadas."
+          "A pessoa está desconectada e não recebeu a mensagem. Ela pode estar com as DMs bloqueadas."
         );
       }
 
       await sendFollowup(
         env,
         interaction,
-        `Convite enviado para <@${guestId}> na sala **${channel.name}**.`
+        `Convite enviado por mensagem para <@${guestId}> na sala **${channel.name}**.`
       );
     } catch (error) {
       await sendFollowup(
