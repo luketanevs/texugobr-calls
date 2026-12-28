@@ -10,11 +10,11 @@ const STAFF_JUNIOR_ROLE_ID = "1586620152751853679";
 
 const API = "https://discord.com/api/v10";
 
-const VIEW_CHANNEL = 1024;
-const CONNECT = 1048576;
-const SPEAK = 2097152;
-const USE_VAD = 33554432;
-const MANAGE_CHANNELS = 16;
+const VIEW_CHANNEL = 1024n;
+const CONNECT = 1048576n;
+const SPEAK = 2097152n;
+const USE_VAD = 33554432n;
+const MANAGE_CHANNELS = 16n;
 
 const VIEW_CONNECT = VIEW_CHANNEL + CONNECT;
 const GUEST_PERMISSIONS = VIEW_CHANNEL + CONNECT + SPEAK + USE_VAD;
@@ -197,11 +197,12 @@ async function createVoiceChannel(
     name: nome,
     type: 2,
     parent_id: CATEGORY_ID,
-    user_limit: Number(limite)
+    user_limit: Number(limite),
+    permission_overwrites: []
   };
 
   if (tipo === "closed") {
-    const overwrites = [
+    channelData.permission_overwrites.push(
       {
         id: GUILD_ID,
         type: 0,
@@ -219,28 +220,27 @@ async function createVoiceChannel(
         type: 0,
         allow: String(VIEW_CONNECT),
         deny: "0"
-      },
-      {
-        id: userId,
-        type: 1,
-        allow: String(CREATOR_PERMISSIONS),
-        deny: "0"
       }
-    ];
+    );
 
     for (const guestId of convidados) {
       if (guestId === userId) continue;
 
-      overwrites.push({
+      channelData.permission_overwrites.push({
         id: guestId,
         type: 1,
         allow: String(GUEST_PERMISSIONS),
         deny: "0"
       });
     }
-
-    channelData.permission_overwrites = overwrites;
   }
+
+  channelData.permission_overwrites.push({
+    id: userId,
+    type: 1,
+    allow: String(CREATOR_PERMISSIONS),
+    deny: "0"
+  });
 
   const response = await discordRequest(
     env,
@@ -283,6 +283,59 @@ async function moveMemberToChannel(env, userId, channelId) {
   }
 }
 
+async function sendInviteDM(env, guestId, creatorId, channel) {
+  try {
+    const dmResponse = await discordRequest(
+      env,
+      "/users/@me/channels",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          recipient_id: guestId
+        })
+      }
+    );
+
+    const dm = await dmResponse.json();
+
+    if (!dmResponse.ok) {
+      return false;
+    }
+
+    const messageResponse = await discordRequest(
+      env,
+      `/channels/${dm.id}/messages`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          content:
+            `<@${creatorId}> convidou você para a call **${channel.name}**.`,
+          allowed_mentions: {
+            users: [creatorId]
+          },
+          components: [
+            {
+              type: 1,
+              components: [
+                {
+                  type: 2,
+                  style: 1,
+                  label: "Entrar na call",
+                  custom_id: `entrar-call:${channel.id}:${guestId}`
+                }
+              ]
+            }
+          ]
+        })
+      }
+    );
+
+    return messageResponse.ok;
+  } catch {
+    return false;
+  }
+}
+
 async function sendFollowup(env, interaction, content) {
   return fetch(
     `${API}/webhooks/${APPLICATION_ID}/${interaction.token}`,
@@ -297,6 +350,354 @@ async function sendFollowup(env, interaction, content) {
       })
     }
   );
+}
+
+async function getChannel(env, channelId) {
+  const response = await discordRequest(
+    env,
+    `/channels/${channelId}`
+  );
+
+  if (!response.ok) {
+    throw new Error("Não foi possível localizar essa sala.");
+  }
+
+  return response.json();
+}
+
+function hasBit(value, bit) {
+  try {
+    return (BigInt(value || "0") & bit) === bit;
+  } catch {
+    return false;
+  }
+}
+
+async function handleCreateCall(env, interaction, ctx) {
+  const components = interaction.data.components;
+
+  const nome = getModalValue(components, "call_name");
+  const limite = getModalValue(components, "call_limit");
+  const tipo = getModalValue(components, "call_type");
+  const convidados = [
+    ...new Set(getModalValues(components, "call_guests"))
+  ];
+
+  const limitesValidos = ["0", "2", "5", "10"];
+
+  if (
+    !nome ||
+    !limitesValidos.includes(limite) ||
+    !["open", "closed"].includes(tipo) ||
+    convidados.length > 10
+  ) {
+    return Response.json({
+      type: 4,
+      data: {
+        content: "Dados inválidos. Confira as opções do formulário.",
+        flags: 64
+      }
+    });
+  }
+
+  if (!env.DISCORD_BOT_TOKEN) {
+    return Response.json({
+      type: 4,
+      data: {
+        content: "O token do bot não está configurado.",
+        flags: 64
+      }
+    });
+  }
+
+  const backgroundTask = (async () => {
+    try {
+      const userId =
+        interaction.member?.user?.id ||
+        interaction.user?.id;
+
+      const channel = await createVoiceChannel(
+        env,
+        interaction,
+        nome.trim(),
+        limite,
+        tipo,
+        convidados
+      );
+
+      let transferMessage = "";
+
+      try {
+        await moveMemberToChannel(env, userId, channel.id);
+        transferMessage = " Você foi transferido para a sala.";
+      } catch {
+        transferMessage = " Não consegui transferir você automaticamente.";
+      }
+
+      let enviados = 0;
+      let falhas = 0;
+
+      for (const guestId of convidados) {
+        if (guestId === userId) continue;
+
+        const sent = await sendInviteDM(
+          env,
+          guestId,
+          userId,
+          channel
+        );
+
+        if (sent) {
+          enviados++;
+        } else {
+          falhas++;
+        }
+      }
+
+      let inviteMessage = "";
+
+      if (convidados.length > 0) {
+        inviteMessage =
+          ` Convites enviados: ${enviados}.` +
+          (falhas > 0 ? ` Não foi possível enviar ${falhas} convite(s).` : "");
+      }
+
+      await sendFollowup(
+        env,
+        interaction,
+        `Sala criada com sucesso: <#${channel.id}>.${transferMessage}${inviteMessage}`
+      );
+    } catch (error) {
+      await sendFollowup(
+        env,
+        interaction,
+        `Não foi possível criar a sala: ${error.message}`
+      );
+    }
+  })();
+
+  ctx.waitUntil(backgroundTask);
+
+  return Response.json({
+    type: 5,
+    data: {
+      flags: 64
+    }
+  });
+}
+
+async function handleInviteCall(env, interaction, ctx) {
+  const options = interaction.data.options || [];
+
+  const channelId = options.find(option => option.name === "canal")?.value;
+  const guestId = options.find(option => option.name === "pessoa")?.value;
+
+  const inviterId = interaction.member?.user?.id;
+  const roles = interaction.member?.roles || [];
+
+  if (!channelId || !guestId || !inviterId) {
+    return Response.json({
+      type: 4,
+      data: {
+        content: "Não foi possível identificar a sala ou a pessoa.",
+        flags: 64
+      }
+    });
+  }
+
+  if (guestId === inviterId) {
+    return Response.json({
+      type: 4,
+      data: {
+        content: "Você não pode convidar a si mesmo.",
+        flags: 64
+      }
+    });
+  }
+
+  const backgroundTask = (async () => {
+    try {
+      const channel = await getChannel(env, channelId);
+
+      if (
+        channel.type !== 2 ||
+        channel.parent_id !== CATEGORY_ID
+      ) {
+        throw new Error("Selecione uma call temporária do TexugoBR.");
+      }
+
+      const isStaff =
+        roles.includes(STAFF_ROLE_ID) ||
+        roles.includes(STAFF_JUNIOR_ROLE_ID);
+
+      const creatorOverwrite =
+        channel.permission_overwrites?.find(
+          overwrite =>
+            overwrite.id === inviterId &&
+            overwrite.type === 1
+        );
+
+      const isCreator =
+        creatorOverwrite &&
+        hasBit(creatorOverwrite.allow, MANAGE_CHANNELS);
+
+      if (!isStaff && !isCreator) {
+        throw new Error(
+          "Somente o criador da sala ou a Staff pode convidar pessoas."
+        );
+      }
+
+      const everyoneOverwrite =
+        channel.permission_overwrites?.find(
+          overwrite =>
+            overwrite.id === GUILD_ID &&
+            overwrite.type === 0
+        );
+
+      const isClosed =
+        everyoneOverwrite &&
+        hasBit(everyoneOverwrite.deny, VIEW_CHANNEL);
+
+      if (isClosed) {
+        const permissionResponse = await discordRequest(
+          env,
+          `/channels/${channelId}/permissions/${guestId}`,
+          {
+            method: "PUT",
+            body: JSON.stringify({
+              type: 1,
+              allow: String(GUEST_PERMISSIONS),
+              deny: "0"
+            })
+          }
+        );
+
+        if (!permissionResponse.ok) {
+          throw new Error("Não foi possível liberar o acesso do convidado.");
+        }
+      }
+
+      const sent = await sendInviteDM(
+        env,
+        guestId,
+        inviterId,
+        channel
+      );
+
+      if (!sent) {
+        throw new Error(
+          "A pessoa não recebeu a mensagem. Ela pode estar com DMs bloqueadas."
+        );
+      }
+
+      await sendFollowup(
+        env,
+        interaction,
+        `Convite enviado para <@${guestId}> na sala **${channel.name}**.`
+      );
+    } catch (error) {
+      await sendFollowup(
+        env,
+        interaction,
+        `Não foi possível enviar o convite: ${error.message}`
+      );
+    }
+  })();
+
+  ctx.waitUntil(backgroundTask);
+
+  return Response.json({
+    type: 5,
+    data: {
+      flags: 64
+    }
+  });
+}
+
+async function handleJoinCall(env, interaction) {
+  const customId = interaction.data?.custom_id || "";
+  const parts = customId.split(":");
+
+  if (parts.length !== 3) {
+    return Response.json({
+      type: 4,
+      data: {
+        content: "Este convite não é válido.",
+        flags: 64
+      }
+    });
+  }
+
+  const channelId = parts[1];
+  const invitedUserId = parts[2];
+  const userId = interaction.user?.id;
+
+  if (!userId || userId !== invitedUserId) {
+    return Response.json({
+      type: 4,
+      data: {
+        content: "Este convite foi enviado para outra pessoa.",
+        flags: 64
+      }
+    });
+  }
+
+  try {
+    const channel = await getChannel(env, channelId);
+
+    if (
+      channel.type !== 2 ||
+      channel.parent_id !== CATEGORY_ID
+    ) {
+      throw new Error("Esta call não está mais disponível.");
+    }
+
+    const everyoneOverwrite =
+      channel.permission_overwrites?.find(
+        overwrite =>
+          overwrite.id === GUILD_ID &&
+          overwrite.type === 0
+      );
+
+    const isClosed =
+      everyoneOverwrite &&
+      hasBit(everyoneOverwrite.deny, VIEW_CHANNEL);
+
+    if (isClosed) {
+      const guestOverwrite =
+        channel.permission_overwrites?.find(
+          overwrite =>
+            overwrite.id === userId &&
+            overwrite.type === 1
+        );
+
+      if (
+        !guestOverwrite ||
+        !hasBit(guestOverwrite.allow, VIEW_CHANNEL) ||
+        !hasBit(guestOverwrite.allow, CONNECT)
+      ) {
+        throw new Error("Você não tem mais permissão para entrar nesta sala.");
+      }
+    }
+
+    await moveMemberToChannel(env, userId, channelId);
+
+    return Response.json({
+      type: 4,
+      data: {
+        content: `Você está entrando na call **${channel.name}**.`,
+        flags: 64
+      }
+    });
+  } catch (error) {
+    return Response.json({
+      type: 4,
+      data: {
+        content: `Não foi possível entrar na call: ${error.message}`,
+        flags: 64
+      }
+    });
+  }
 }
 
 export default {
@@ -343,6 +744,26 @@ export default {
               name: "criar-call",
               description: "Criar uma sala de voz",
               type: 1
+            },
+            {
+              name: "convidar-call",
+              description: "Convidar alguém para uma call temporária",
+              type: 1,
+              options: [
+                {
+                  name: "canal",
+                  description: "Call para a qual deseja convidar",
+                  type: 7,
+                  required: true,
+                  channel_types: [2]
+                },
+                {
+                  name: "pessoa",
+                  description: "Pessoa que deseja convidar",
+                  type: 6,
+                  required: true
+                }
+              ]
             }
           ])
         }
@@ -383,6 +804,13 @@ export default {
       return Response.json({ type: 1 });
     }
 
+    if (
+      interaction.type === 3 &&
+      interaction.data?.custom_id?.startsWith("entrar-call:")
+    ) {
+      return handleJoinCall(env, interaction);
+    }
+
     if (interaction.guild_id !== GUILD_ID) {
       return Response.json({
         type: 4,
@@ -401,94 +829,17 @@ export default {
     }
 
     if (
+      interaction.type === 2 &&
+      interaction.data?.name === "convidar-call"
+    ) {
+      return handleInviteCall(env, interaction, ctx);
+    }
+
+    if (
       interaction.type === 5 &&
       interaction.data?.custom_id === "criar-call-enviar-v1"
     ) {
-      const components = interaction.data.components;
-
-      const nome = getModalValue(components, "call_name");
-      const limite = getModalValue(components, "call_limit");
-      const tipo = getModalValue(components, "call_type");
-      const convidados = getModalValues(components, "call_guests");
-
-      const limitesValidos = ["0", "2", "5", "10"];
-
-      if (
-        !nome ||
-        !limitesValidos.includes(limite) ||
-        !["open", "closed"].includes(tipo) ||
-        convidados.length > 10
-      ) {
-        return Response.json({
-          type: 4,
-          data: {
-            content: "Dados inválidos. Confira as opções do formulário.",
-            flags: 64
-          }
-        });
-      }
-
-      if (!env.DISCORD_BOT_TOKEN) {
-        return Response.json({
-          type: 4,
-          data: {
-            content: "O token do bot não está configurado.",
-            flags: 64
-          }
-        });
-      }
-
-      const backgroundTask = (async () => {
-        try {
-          const userId =
-            interaction.member?.user?.id ||
-            interaction.user?.id;
-
-          const channel = await createVoiceChannel(
-            env,
-            interaction,
-            nome.trim(),
-            limite,
-            tipo,
-            convidados
-          );
-
-          let transferMessage = "";
-
-          try {
-            await moveMemberToChannel(
-              env,
-              userId,
-              channel.id
-            );
-
-            transferMessage = " Você foi transferido para a sala.";
-          } catch {
-            transferMessage = " Não consegui transferir você automaticamente.";
-          }
-
-          await sendFollowup(
-            env,
-            interaction,
-            `Sala criada com sucesso: <#${channel.id}>.${transferMessage}`
-          );
-        } catch (error) {
-          await sendFollowup(
-            env,
-            interaction,
-            `Não foi possível criar a sala: ${error.message}`
-          );
-        }
-      })();
-
-      ctx.waitUntil(backgroundTask);
-
-      return Response.json({
-        type: 5,
-        data: {
-          flags: 64
-        }
-      });
+      return handleCreateCall(env, interaction, ctx);
     }
 
     return Response.json({
