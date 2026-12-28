@@ -129,10 +129,11 @@ function findComponent(components, customId) {
       return item;
     }
 
-    const nested = findComponent(
-      item.components || (item.component ? [item.component] : []),
-      customId
-    );
+    const nestedComponents =
+      item.components ||
+      (item.component ? [item.component] : []);
+
+    const nested = findComponent(nestedComponents, customId);
 
     if (nested) return nested;
   }
@@ -146,10 +147,20 @@ function getModalValue(components, customId) {
   if (!component) return null;
 
   if (Array.isArray(component.values)) {
-    return component.values;
+    return component.values[0] ?? null;
   }
 
   return component.value ?? null;
+}
+
+function getModalValues(components, customId) {
+  const component = findComponent(components, customId);
+
+  if (!component) return [];
+
+  return Array.isArray(component.values)
+    ? component.values
+    : [];
 }
 
 async function discordRequest(env, path, options = {}) {
@@ -395,7 +406,7 @@ export default {
       const nome = getModalValue(components, "call_name");
       const limite = getModalValue(components, "call_limit");
       const tipo = getModalValue(components, "call_type");
-      const convidados = getModalValue(components, "call_guests") || [];
+      const convidados = getModalValues(components, "call_guests");
 
       const limitesValidos = ["0", "2", "5", "10"];
 
@@ -403,7 +414,6 @@ export default {
         !nome ||
         !limitesValidos.includes(limite) ||
         !["open", "closed"].includes(tipo) ||
-        !Array.isArray(convidados) ||
         convidados.length > 10
       ) {
         return Response.json({
