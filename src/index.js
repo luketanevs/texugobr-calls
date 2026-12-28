@@ -197,12 +197,11 @@ async function createVoiceChannel(
     name: nome,
     type: 2,
     parent_id: CATEGORY_ID,
-    user_limit: Number(limite),
-    permission_overwrites: []
+    user_limit: Number(limite)
   };
 
   if (tipo === "closed") {
-    channelData.permission_overwrites.push(
+    const overwrites = [
       {
         id: GUILD_ID,
         type: 0,
@@ -220,27 +219,28 @@ async function createVoiceChannel(
         type: 0,
         allow: String(VIEW_CONNECT),
         deny: "0"
+      },
+      {
+        id: userId,
+        type: 1,
+        allow: String(CREATOR_PERMISSIONS),
+        deny: "0"
       }
-    );
+    ];
 
     for (const guestId of convidados) {
       if (guestId === userId) continue;
 
-      channelData.permission_overwrites.push({
+      overwrites.push({
         id: guestId,
         type: 1,
         allow: String(GUEST_PERMISSIONS),
         deny: "0"
       });
     }
-  }
 
-  channelData.permission_overwrites.push({
-    id: userId,
-    type: 1,
-    allow: String(CREATOR_PERMISSIONS),
-    deny: "0"
-  });
+    channelData.permission_overwrites = overwrites;
+  }
 
   const response = await discordRequest(
     env,
@@ -302,6 +302,9 @@ async function sendInviteDM(env, guestId, creatorId, channel) {
       return false;
     }
 
+    const channelUrl =
+      `https://discord.com/channels/${GUILD_ID}/${channel.id}`;
+
     const messageResponse = await discordRequest(
       env,
       `/channels/${dm.id}/messages`,
@@ -319,9 +322,9 @@ async function sendInviteDM(env, guestId, creatorId, channel) {
               components: [
                 {
                   type: 2,
-                  style: 1,
+                  style: 5,
                   label: "Entrar na call",
-                  custom_id: `entrar-call:${channel.id}:${guestId}`
+                  url: channelUrl
                 }
               ]
             }
@@ -614,92 +617,6 @@ async function handleInviteCall(env, interaction, ctx) {
   });
 }
 
-async function handleJoinCall(env, interaction) {
-  const customId = interaction.data?.custom_id || "";
-  const parts = customId.split(":");
-
-  if (parts.length !== 3) {
-    return Response.json({
-      type: 4,
-      data: {
-        content: "Este convite não é válido.",
-        flags: 64
-      }
-    });
-  }
-
-  const channelId = parts[1];
-  const invitedUserId = parts[2];
-  const userId = interaction.user?.id;
-
-  if (!userId || userId !== invitedUserId) {
-    return Response.json({
-      type: 4,
-      data: {
-        content: "Este convite foi enviado para outra pessoa.",
-        flags: 64
-      }
-    });
-  }
-
-  try {
-    const channel = await getChannel(env, channelId);
-
-    if (
-      channel.type !== 2 ||
-      channel.parent_id !== CATEGORY_ID
-    ) {
-      throw new Error("Esta call não está mais disponível.");
-    }
-
-    const everyoneOverwrite =
-      channel.permission_overwrites?.find(
-        overwrite =>
-          overwrite.id === GUILD_ID &&
-          overwrite.type === 0
-      );
-
-    const isClosed =
-      everyoneOverwrite &&
-      hasBit(everyoneOverwrite.deny, VIEW_CHANNEL);
-
-    if (isClosed) {
-      const guestOverwrite =
-        channel.permission_overwrites?.find(
-          overwrite =>
-            overwrite.id === userId &&
-            overwrite.type === 1
-        );
-
-      if (
-        !guestOverwrite ||
-        !hasBit(guestOverwrite.allow, VIEW_CHANNEL) ||
-        !hasBit(guestOverwrite.allow, CONNECT)
-      ) {
-        throw new Error("Você não tem mais permissão para entrar nesta sala.");
-      }
-    }
-
-    await moveMemberToChannel(env, userId, channelId);
-
-    return Response.json({
-      type: 4,
-      data: {
-        content: `Você está entrando na call **${channel.name}**.`,
-        flags: 64
-      }
-    });
-  } catch (error) {
-    return Response.json({
-      type: 4,
-      data: {
-        content: `Não foi possível entrar na call: ${error.message}`,
-        flags: 64
-      }
-    });
-  }
-}
-
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -802,13 +719,6 @@ export default {
 
     if (interaction.type === 1) {
       return Response.json({ type: 1 });
-    }
-
-    if (
-      interaction.type === 3 &&
-      interaction.data?.custom_id?.startsWith("entrar-call:")
-    ) {
-      return handleJoinCall(env, interaction);
     }
 
     if (interaction.guild_id !== GUILD_ID) {
