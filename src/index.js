@@ -12,9 +12,12 @@ const API = "https://discord.com/api/v10";
 
 const VIEW_CHANNEL = 1024;
 const CONNECT = 1048576;
+const SPEAK = 2097152;
+const USE_VAD = 33554432;
 const MANAGE_CHANNELS = 16;
 
 const VIEW_CONNECT = VIEW_CHANNEL + CONNECT;
+const GUEST_PERMISSIONS = VIEW_CHANNEL + CONNECT + SPEAK + USE_VAD;
 const CREATOR_PERMISSIONS = VIEW_CONNECT + MANAGE_CHANNELS;
 
 function hexToBytes(hex) {
@@ -231,7 +234,7 @@ async function createVoiceChannel(
       overwrites.push({
         id: guestId,
         type: 1,
-        allow: String(VIEW_CONNECT),
+        allow: String(GUEST_PERMISSIONS),
         deny: "0"
       });
     }
