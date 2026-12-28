@@ -4,6 +4,7 @@ const DISCORD_PUBLIC_KEY = "8d94e372ac3e80ab90817a3cb6223405bdfa70cb3594b129d8d2
 const APPLICATION_ID = "1586920493578068072";
 const GUILD_ID = "1586479809331204232";
 const CATEGORY_ID = "1586912606671741019";
+const CREATE_CALL_TEXT_CHANNEL_ID = "1586912815631966288";
 
 const STAFF_ROLE_ID = "1586509337571102833";
 const STAFF_JUNIOR_ROLE_ID = "1586620152751853679";
@@ -621,6 +622,73 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
+    if (url.pathname === "/publicar-criar-call") {
+      if (request.method !== "POST") {
+        return new Response("Method not allowed", { status: 405 });
+      }
+
+      let data;
+
+      try {
+        data = await request.json();
+      } catch {
+        return Response.json(
+          { error: "JSON inválido." },
+          { status: 400 }
+        );
+      }
+
+      if (!env.REGISTER_SECRET || data.secret !== env.REGISTER_SECRET) {
+        return Response.json(
+          { error: "Não autorizado." },
+          { status: 401 }
+        );
+      }
+
+      if (!env.DISCORD_BOT_TOKEN) {
+        return Response.json(
+          { error: "Token do bot não configurado." },
+          { status: 500 }
+        );
+      }
+
+      const response = await discordRequest(
+        env,
+        `/channels/${CREATE_CALL_TEXT_CHANNEL_ID}/messages`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            content:
+              "## 🔊 Criação de Call Privada\n\n" +
+              "Precisa de um espaço para jogar, conversar ou organizar seu grupo?\n\n" +
+              "Clique no botão abaixo para criar sua própria sala de voz privada!\n\n" +
+              "Você poderá gerenciar sua sala, controlar quem pode entrar e organizar suas partidas com mais facilidade.\n\n" +
+              "**Sua sala, suas regras!**\n\n" +
+              "Ao ficar vazia, a sala será removida automaticamente.",
+            components: [
+              {
+                type: 1,
+                components: [
+                  {
+                    type: 2,
+                    style: 1,
+                    label: "Criar minha Call",
+                    custom_id: "abrir-form-criar-call-v1"
+                  }
+                ]
+              }
+            ]
+          })
+        }
+      );
+
+      const result = await response.json();
+
+      return Response.json(result, {
+        status: response.status
+      });
+    }
+
     if (url.pathname === "/register") {
       if (request.method !== "POST") {
         return new Response("Method not allowed", { status: 405 });
@@ -729,6 +797,13 @@ export default {
           flags: 64
         }
       });
+    }
+
+    if (
+      interaction.type === 3 &&
+      interaction.data?.custom_id === "abrir-form-criar-call-v1"
+    ) {
+      return Response.json(createModal());
     }
 
     if (
