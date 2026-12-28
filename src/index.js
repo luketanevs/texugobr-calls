@@ -1,10 +1,21 @@
+
 const DISCORD_PUBLIC_KEY = "8d94e372ac3e80ab90817a3cb6223405bdfa70cb3594b129d8d29ffbe24410b8";
 
 const APPLICATION_ID = "1586920493578068072";
 const GUILD_ID = "1586479809331204232";
 const CATEGORY_ID = "1586912606671741019";
 
+const STAFF_ROLE_ID = "1586509337571102833";
+const STAFF_JUNIOR_ROLE_ID = "1586620152751853679";
+
 const API = "https://discord.com/api/v10";
+
+const VIEW_CHANNEL = 1024;
+const CONNECT = 1048576;
+const MANAGE_CHANNELS = 16;
+
+const VIEW_CONNECT = VIEW_CHANNEL + CONNECT;
+const CREATOR_PERMISSIONS = VIEW_CONNECT + MANAGE_CHANNELS;
 
 function hexToBytes(hex) {
   return new Uint8Array(
@@ -43,53 +54,102 @@ function createModal() {
     type: 9,
     data: {
       custom_id: "criar-call-enviar-v1",
-      title: "Criar Call Privada",
+      title: "Criar Call",
       components: [
         {
-          type: 1,
-          components: [
-            {
-              type: 4,
-              custom_id: "call_name",
-              label: "Nome da sala",
-              style: 1,
-              min_length: 1,
-              max_length: 32,
-              required: true,
-              placeholder: "Ex.: Grupo de Farm"
-            }
-          ]
+          type: 18,
+          label: "Nome da sala",
+          component: {
+            type: 4,
+            custom_id: "call_name",
+            style: 1,
+            min_length: 1,
+            max_length: 32,
+            required: true,
+            placeholder: "Ex.: Grupo de Farm"
+          }
         },
         {
-          type: 1,
-          components: [
-            {
-              type: 4,
-              custom_id: "call_limit",
-              label: "Limite de participantes",
-              style: 1,
-              min_length: 1,
-              max_length: 2,
-              required: true,
-              placeholder: "2, 3, 4, 5, 6, 10, 15 ou 0"
-            }
-          ]
+          type: 18,
+          label: "Limite de participantes",
+          component: {
+            type: 3,
+            custom_id: "call_limit",
+            placeholder: "Escolha o limite",
+            options: [
+              { label: "2 participantes", value: "2" },
+              { label: "5 participantes", value: "5" },
+              { label: "10 participantes", value: "10" },
+              { label: "Sem limite", value: "0" }
+            ]
+          }
+        },
+        {
+          type: 18,
+          label: "Tipo de sala",
+          component: {
+            type: 3,
+            custom_id: "call_type",
+            placeholder: "Escolha a privacidade",
+            options: [
+              {
+                label: "Aberta",
+                value: "open",
+                description: "Todos podem entrar."
+              },
+              {
+                label: "Fechada",
+                value: "closed",
+                description: "Somente autorizados podem entrar."
+              }
+            ]
+          }
+        },
+        {
+          type: 18,
+          label: "Convidar pessoas",
+          description: "Opcional. Você pode escolher até 10 pessoas.",
+          component: {
+            type: 5,
+            custom_id: "call_guests",
+            placeholder: "Selecione os convidados",
+            min_values: 0,
+            max_values: 10,
+            required: false
+          }
         }
       ]
     }
   };
 }
 
-function getModalValue(components, customId) {
-  for (const row of components || []) {
-    for (const component of row.components || []) {
-      if (component.custom_id === customId) {
-        return component.value;
-      }
+function findComponent(components, customId) {
+  for (const item of components || []) {
+    if (item.custom_id === customId) {
+      return item;
     }
+
+    const nested = findComponent(
+      item.components || (item.component ? [item.component] : []),
+      customId
+    );
+
+    if (nested) return nested;
   }
 
   return null;
+}
+
+function getModalValue(components, customId) {
+  const component = findComponent(components, customId);
+
+  if (!component) return null;
+
+  if (Array.isArray(component.values)) {
+    return component.values;
+  }
+
+  return component.value ?? null;
 }
 
 async function discordRequest(env, path, options = {}) {
@@ -103,7 +163,14 @@ async function discordRequest(env, path, options = {}) {
   });
 }
 
-async function createVoiceChannel(env, interaction, nome, limite) {
+async function createVoiceChannel(
+  env,
+  interaction,
+  nome,
+  limite,
+  tipo,
+  convidados
+) {
   const userId =
     interaction.member?.user?.id ||
     interaction.user?.id;
@@ -116,22 +183,50 @@ async function createVoiceChannel(env, interaction, nome, limite) {
     name: nome,
     type: 2,
     parent_id: CATEGORY_ID,
-    user_limit: Number(limite),
-    permission_overwrites: [
+    user_limit: Number(limite)
+  };
+
+  if (tipo === "closed") {
+    const overwrites = [
       {
         id: GUILD_ID,
         type: 0,
-        deny: "1024",
-        allow: "0"
+        allow: "0",
+        deny: String(VIEW_CONNECT)
+      },
+      {
+        id: STAFF_ROLE_ID,
+        type: 0,
+        allow: String(VIEW_CONNECT),
+        deny: "0"
+      },
+      {
+        id: STAFF_JUNIOR_ROLE_ID,
+        type: 0,
+        allow: String(VIEW_CONNECT),
+        deny: "0"
       },
       {
         id: userId,
         type: 1,
-        allow: "3146752",
+        allow: String(CREATOR_PERMISSIONS),
         deny: "0"
       }
-    ]
-  };
+    ];
+
+    for (const guestId of convidados) {
+      if (guestId === userId) continue;
+
+      overwrites.push({
+        id: guestId,
+        type: 1,
+        allow: String(VIEW_CONNECT),
+        deny: "0"
+      });
+    }
+
+    channelData.permission_overwrites = overwrites;
+  }
 
   const response = await discordRequest(
     env,
@@ -167,6 +262,7 @@ async function moveMemberToChannel(env, userId, channelId) {
 
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
+
     throw new Error(
       error.message || "Não foi possível transferir você para a sala."
     );
@@ -231,7 +327,7 @@ export default {
           body: JSON.stringify([
             {
               name: "criar-call",
-              description: "Criar uma sala de voz privada",
+              description: "Criar uma sala de voz",
               type: 1
             }
           ])
@@ -294,23 +390,26 @@ export default {
       interaction.type === 5 &&
       interaction.data?.custom_id === "criar-call-enviar-v1"
     ) {
-      const nome = getModalValue(
-        interaction.data.components,
-        "call_name"
-      );
+      const components = interaction.data.components;
 
-      const limite = getModalValue(
-        interaction.data.components,
-        "call_limit"
-      );
+      const nome = getModalValue(components, "call_name");
+      const limite = getModalValue(components, "call_limit");
+      const tipo = getModalValue(components, "call_type");
+      const convidados = getModalValue(components, "call_guests") || [];
 
-      const limitesValidos = ["0", "2", "3", "4", "5", "6", "10", "15"];
+      const limitesValidos = ["0", "2", "5", "10"];
 
-      if (!nome || !limitesValidos.includes(limite)) {
+      if (
+        !nome ||
+        !limitesValidos.includes(limite) ||
+        !["open", "closed"].includes(tipo) ||
+        !Array.isArray(convidados) ||
+        convidados.length > 10
+      ) {
         return Response.json({
           type: 4,
           data: {
-            content: "Dados inválidos. Confira o nome e o limite.",
+            content: "Dados inválidos. Confira as opções do formulário.",
             flags: 64
           }
         });
@@ -336,8 +435,12 @@ export default {
             env,
             interaction,
             nome.trim(),
-            limite
+            limite,
+            tipo,
+            convidados
           );
+
+          let transferMessage = "";
 
           try {
             await moveMemberToChannel(
@@ -346,18 +449,16 @@ export default {
               channel.id
             );
 
-            await sendFollowup(
-              env,
-              interaction,
-              `Sala criada! Você foi transferido para <#${channel.id}>.`
-            );
-          } catch (error) {
-            await sendFollowup(
-              env,
-              interaction,
-              `Sala criada: <#${channel.id}>. Porém, não consegui transferir você automaticamente. Verifique se você está conectado a um canal de voz e se o bot tem permissão para mover membros.`
-            );
+            transferMessage = " Você foi transferido para a sala.";
+          } catch {
+            transferMessage = " Não consegui transferir você automaticamente.";
           }
+
+          await sendFollowup(
+            env,
+            interaction,
+            `Sala criada com sucesso: <#${channel.id}>.${transferMessage}`
+          );
         } catch (error) {
           await sendFollowup(
             env,
