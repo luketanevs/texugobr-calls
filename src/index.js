@@ -113,8 +113,6 @@ async function createVoiceChannel(env, interaction, nome, limite) {
     throw new Error("Não foi possível identificar o criador da sala.");
   }
 
-  const everyoneId = interaction.guild_id;
-
   const channelData = {
     name: nome,
     type: 2,
@@ -122,7 +120,7 @@ async function createVoiceChannel(env, interaction, nome, limite) {
     user_limit: Number(limite),
     permission_overwrites: [
       {
-        id: everyoneId,
+        id: GUILD_ID,
         type: 0,
         deny: "1024",
         allow: "0"
@@ -130,13 +128,7 @@ async function createVoiceChannel(env, interaction, nome, limite) {
       {
         id: userId,
         type: 1,
-        allow: "3145728",
-        deny: "0"
-      },
-      {
-        id: APPLICATION_ID,
-        type: 1,
-        allow: "1049600",
+        allow: "3146752",
         deny: "0"
       }
     ]
@@ -168,7 +160,6 @@ async function sendFollowup(env, interaction, content) {
     {
       method: "POST",
       headers: {
-        Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`,
         "Content-Type": "application/json"
       },
       body: JSON.stringify({
@@ -180,7 +171,7 @@ async function sendFollowup(env, interaction, content) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
     if (url.pathname === "/register") {
@@ -296,30 +287,27 @@ export default {
 
       const limitesValidos = ["0", "2", "3", "4", "5", "6", "10", "15"];
 
-      if (
-        !nome ||
-        !limitesValidos.includes(limite) ||
-        !env.DISCORD_BOT_TOKEN
-      ) {
+      if (!nome || !limitesValidos.includes(limite)) {
         return Response.json({
           type: 4,
           data: {
-            content: "Dados inválidos ou configuração incompleta.",
+            content: "Dados inválidos. Confira o nome e o limite.",
             flags: 64
           }
         });
       }
 
-      // Confirma imediatamente o recebimento do formulário.
-      const deferredResponse = Response.json({
-        type: 5,
-        data: {
-          flags: 64
-        }
-      });
+      if (!env.DISCORD_BOT_TOKEN) {
+        return Response.json({
+          type: 4,
+          data: {
+            content: "O token do bot não está configurado.",
+            flags: 64
+          }
+        });
+      }
 
-      // A criação acontece após a confirmação da interação.
-      const task = (async () => {
+      const backgroundTask = (async () => {
         try {
           const channel = await createVoiceChannel(
             env,
@@ -342,16 +330,14 @@ export default {
         }
       })();
 
-      if (typeof globalThis.__DUMMY__ !== "undefined") {
-        await task;
-      } else {
-        // Mantém a tarefa ativa durante a execução do Worker.
-        // Cloudflare recomenda waitUntil para tarefas em segundo plano.
-        // O contexto será recebido na versão abaixo.
-        await task;
-      }
+      ctx.waitUntil(backgroundTask);
 
-      return deferredResponse;
+      return Response.json({
+        type: 5,
+        data: {
+          flags: 64
+        }
+      });
     }
 
     return Response.json({
